@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **OpenRouter** | Free models ≤50 req/day; paid for better tiers | `OPENROUTER_API_KEY`, `ROUTE_*_MODEL`, thresholds | Tier router picks model by complexity; set `ROUTE_FALLBACK_MODEL` to a free/auto model |
 | **Scotr / Kroger** | Free developer app (Certification API) | `KROGER_CLIENT_ID`, `KROGER_CLIENT_SECRET`, `KROGER_API_BASE` | Or `SCOTR_USE_MOCK=true` + seed JSON |
-| **Open Prices** (optional enrich) | Keyless crowd prices | future `OPEN_PRICES_BASE` | Backup when Kroger misses SKUs |
+| **Open Prices** (optional enrich) | Keyless crowd prices | `OPEN_PRICES_ENABLED`, `OPEN_PRICES_BASE` | Backup when Kroger misses SKUs |
 | **Qdrant Cloud** | Free single-node forever (prototype) | `QDRANT_URL`, `QDRANT_API_KEY` | Or `docker compose up qdrant` |
 | **Embeddings / rerank** | Via OpenRouter | `EMBEDDING_MODEL`, `RERANK_MODEL` | No model IDs in code |
 | **Prefs / learning** | Local disk or volume | `PREFS_PATH`, `NOVELTY_*` | Continuous taste updates |

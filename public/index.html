@@ -30,6 +30,30 @@
         <a class="btn ghost" href="#chat">Ask the kitchen</a>
         <a class="btn ghost" href="/kustie/">This week (Kustie)</a>
         <a class="btn ghost" href="/kustie/Kustie-Nov-23-26.pdf">Week PDF</a>
+        <button type="button" class="btn ghost" id="auth-toggle">Account</button>
+      </div>
+      <p class="auth-chip"><span id="auth-user-label">Guest · joe</span> <button type="button" class="btn ghost small" id="auth-logout" hidden>Sign out</button></p>
+      <div id="auth-drawer" class="auth-drawer" hidden>
+        <div class="auth-modes">
+          <button type="button" class="btn ghost small" id="auth-mode-login">Sign in</button>
+          <button type="button" class="btn ghost small" id="auth-mode-signup">Create account</button>
+        </div>
+        <form id="auth-form" class="auth-form">
+          <label class="field grow">
+            <span>Email</span>
+            <input id="auth-email" type="email" autocomplete="username" required />
+          </label>
+          <label class="field grow" id="auth-name-wrap">
+            <span>Name</span>
+            <input id="auth-name" type="text" maxlength="80" hidden />
+          </label>
+          <label class="field grow">
+            <span>Password</span>
+            <input id="auth-password" type="password" autocomplete="current-password" minlength="8" required />
+          </label>
+          <button type="submit" class="btn primary small">Continue</button>
+          <p id="auth-status" class="status" role="status"></p>
+        </form>
       </div>
       <div class="hero-visual" aria-hidden="true">
         <div class="produce-band"></div>
@@ -39,7 +63,13 @@
     <main class="shell">
       <section id="kustie-week" class="planner" aria-labelledby="kustie-title">
         <h2 id="kustie-title">Kustie week card</h2>
-        <p class="section-lede">Hand-planned Nov 23–26 meals with recipes + photos. Wired into chat memory.</p>
+        <p class="section-lede">Hand-planned meals with recipes + photos. Wired into chat memory.</p>
+        <label class="field week-picker">
+          <span>Week card</span>
+          <select id="week-select">
+            <option value="">Active week</option>
+          </select>
+        </label>
         <div id="kustie-card" class="plan-result">
           <p class="status">Loading week card…</p>
         </div>

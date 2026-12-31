@@ -1,5 +1,6 @@
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
+import { fetchWithRetry } from '../../lib/http.js';
 
 let tokenCache = { accessToken: null, expiresAt: 0 };
 
@@ -15,7 +16,7 @@ async function getAccessToken() {
     `${config.krogerClientId}:${config.krogerClientSecret}`,
   ).toString('base64');
 
-  const res = await fetch(`${config.krogerApiBase}/connect/oauth2/token`, {
+  const res = await fetchWithRetry(`${config.krogerApiBase}/connect/oauth2/token`, {
     method: 'POST',
     headers: {
       Authorization: `Basic ${basic}`,
@@ -49,7 +50,7 @@ export async function krogerFindStores({ zip, lat, lng, radiusMiles = 10, limit 
     params.set('filter.lon.near', String(lng));
   }
 
-  const res = await fetch(`${config.krogerApiBase}/locations?${params}`, {
+  const res = await fetchWithRetry(`${config.krogerApiBase}/locations?${params}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
   });
   if (!res.ok) {
@@ -78,7 +79,7 @@ export async function krogerSearchProducts({ locationId, term, limit = 5 }) {
     'filter.term': term,
     'filter.limit': String(limit),
   });
-  const res = await fetch(`${config.krogerApiBase}/products?${params}`, {
+  const res = await fetchWithRetry(`${config.krogerApiBase}/products?${params}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
   });
   if (!res.ok) {

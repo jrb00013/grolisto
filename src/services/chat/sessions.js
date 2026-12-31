@@ -1,10 +1,12 @@
-import { mkdir, readFile, writeFile, readdir, unlink } from 'node:fs/promises';
+import { mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import { config } from '../../lib/config.js';
+import { assertSafeId, isSafeId } from '../../lib/ids.js';
+import { atomicWriteJson } from '../../lib/atomic.js';
 
 function sessionPath(id) {
-  return path.join(config.chatSessionsPath, `${id}.json`);
+  return path.join(config.chatSessionsPath, `${assertSafeId(id, 'session id')}.json`);
 }
 
 export async function ensureSessionsDir() {
@@ -57,11 +59,12 @@ export function createEmptySession({ userId = 'default', title = 'Kitchen chat' 
 export async function saveSession(session) {
   await ensureSessionsDir();
   session.updatedAt = new Date().toISOString();
-  await writeFile(sessionPath(session.id), JSON.stringify(session, null, 2), 'utf8');
+  await atomicWriteJson(sessionPath(session.id), session);
   return session;
 }
 
 export async function loadSession(id) {
+  if (!isSafeId(id)) return null;
   await ensureSessionsDir();
   try {
     return JSON.parse(await readFile(sessionPath(id), 'utf8'));
@@ -85,24 +88,31 @@ export async function listSessions(userId, { limit = 20 } = {}) {
   const out = [];
   for (const f of files) {
     if (!f.endsWith('.json')) continue;
-    const s = JSON.parse(await readFile(path.join(config.chatSessionsPath, f), 'utf8'));
-    if (userId && s.userId !== userId) continue;
-    out.push({
-      id: s.id,
-      userId: s.userId,
-      title: s.title,
-      updatedAt: s.updatedAt,
-      turnCount: s.meta?.turnCount || s.messages?.length || 0,
-    });
+    const id = f.slice(0, -5);
+    if (!isSafeId(id)) continue;
+    try {
+      const s = JSON.parse(await readFile(path.join(config.chatSessionsPath, f), 'utf8'));
+      if (userId && s.userId !== userId) continue;
+      out.push({
+        id: s.id,
+        userId: s.userId,
+        title: s.title,
+        updatedAt: s.updatedAt,
+        turnCount: s.meta?.turnCount || s.messages?.length || 0,
+      });
+    } catch {
+      continue;
+    }
   }
   return out
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
-    .slice(0, limit);
+    .slice(0, Math.min(100, Math.max(1, Number(limit) || 20)));
 }
 
 export async function deleteSession(id) {
+  const fp = sessionPath(id);
   try {
-    await unlink(sessionPath(id));
+    await unlink(fp);
     return true;
   } catch (err) {
     if (err?.code === 'ENOENT') return false;

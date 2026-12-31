@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
 import { createTtlCache } from '../scotr/cache.js';
+import { fetchWithRetry } from '../../lib/http.js';
 
 const seedPath = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -66,7 +67,7 @@ async function fdcSearch(query) {
   url.searchParams.set('dataType', 'Foundation,SR Legacy');
 
   try {
-    const res = await fetch(url);
+    const res = await fetchWithRetry(url);
     if (!res.ok) {
       logger.warn('fdc_search_failed', { status: res.status, query });
       return null;

@@ -1,15 +1,11 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { config } from '../../lib/config.js';
-
-function safeId(userId) {
-  const id = String(userId || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
-  if (!id) throw new Error('invalid userId');
-  return id;
-}
+import { assertSafeId } from '../../lib/ids.js';
+import { atomicWriteJson } from '../../lib/atomic.js';
 
 function fileFor(userId) {
-  return path.join(config.prefsPath, `user-${safeId(userId)}.json`);
+  return path.join(config.prefsPath, `user-${assertSafeId(userId || 'default', 'user id')}.json`);
 }
 
 export function emptyPrefs() {
@@ -48,6 +44,6 @@ export async function savePrefs(userId, prefs) {
     ...prefs,
     updatedAt: new Date().toISOString(),
   };
-  await writeFile(fileFor(userId), JSON.stringify(next, null, 2), 'utf8');
+  await atomicWriteJson(fileFor(userId), next);
   return next;
 }
