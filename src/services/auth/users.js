@@ -1,15 +1,17 @@
-import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { nanoid } from 'nanoid';
 import { config } from '../../lib/config.js';
+import { assertSafeId, isSafeId } from '../../lib/ids.js';
+import { atomicWriteJson } from '../../lib/atomic.js';
 
 function safeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
 function fileForId(id) {
-  return path.join(config.authUsersPath, `${id}.json`);
+  return path.join(config.authUsersPath, `${assertSafeId(id, 'user id')}.json`);
 }
 
 export async function ensureUsersDir() {
@@ -29,11 +31,12 @@ export async function findUserByEmail(email) {
 }
 
 export async function findUserById(id) {
+  if (!isSafeId(id)) return null;
   await ensureUsersDir();
   try {
     return JSON.parse(await readFile(fileForId(id), 'utf8'));
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
+    if (err?.code === 'ENOENT' || err?.status === 400) return null;
     throw err;
   }
 }
@@ -80,7 +83,7 @@ export async function createUser({ email, password, name }) {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  await writeFile(fileForId(id), JSON.stringify(user, null, 2), 'utf8');
+  await atomicWriteJson(fileForId(id), user);
   return user;
 }
 
@@ -121,6 +124,6 @@ export async function updateProfile(userId, patch = {}) {
   }
   user.profile = profile;
   user.updatedAt = new Date().toISOString();
-  await writeFile(fileForId(userId), JSON.stringify(user, null, 2), 'utf8');
+  await atomicWriteJson(fileForId(userId), user);
   return user;
 }

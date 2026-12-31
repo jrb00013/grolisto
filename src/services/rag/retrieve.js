@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
+import { reciprocalRankFusion } from '../../lib/rrf.js';
 import { openRouterChat, openRouterEmbed } from '../openrouter/client.js';
 import { search } from './qdrant.js';
 import { scoreRecipe } from '../prefs/learn.js';
@@ -29,6 +30,21 @@ function keywordFilter(recipes, { meals = [], allergies = [], query = '' }) {
     const blob = `${r.title} ${(r.tags || []).join(' ')} ${(r.ingredients || []).join(' ')}`.toLowerCase();
     return blob.includes(q) || q.split(/\s+/).some((t) => t && blob.includes(t));
   });
+}
+
+function keywordRank(recipes, query) {
+  const tokens = String(query || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  return [...recipes]
+    .map((r) => {
+      const blob = `${r.title} ${(r.tags || []).join(' ')} ${(r.ingredients || []).join(' ')}`.toLowerCase();
+      const hits = tokens.reduce((n, t) => n + (blob.includes(t) ? 1 : 0), 0);
+      return { id: r.id, hits, title: r.title };
+    })
+    .sort((a, b) => b.hits - a.hits || String(a.title).localeCompare(String(b.title)))
+    .map((x) => x.id);
 }
 
 async function llmRerank(candidates, query) {
@@ -62,8 +78,8 @@ async function llmRerank(candidates, query) {
 }
 
 /**
- * State-of-the-art-ish pragmatic retrieve:
- * seed/keyword → optional dense Qdrant → preference score → LLM rerank.
+ * Hybrid retrieve: seed/keyword + optional dense Qdrant, fused with RRF,
+ * then preference score + optional LLM rerank.
  */
 export async function retrieveRecipes({
   query = '',
@@ -74,11 +90,13 @@ export async function retrieveRecipes({
   limit = 12,
 } = {}) {
   const seed = await loadSeedRecipes();
-  let candidates = keywordFilter(seed, {
+  const keywordHits = keywordFilter(seed, {
     meals,
     allergies: [...allergies, ...(prefs.allergies || [])],
     query: [query, ...(likes || [])].join(' '),
   });
+  const byId = new Map(keywordHits.map((c) => [c.id, c]));
+  const rankings = [keywordRank(keywordHits, [query, ...(likes || [])].join(' '))];
 
   if (config.openRouterApiKey) {
     try {
@@ -101,17 +119,24 @@ export async function retrieveRecipes({
               }
             : undefined,
         });
-        const byId = new Map(candidates.map((c) => [c.id, c]));
+        const denseIds = [];
         for (const h of hits) {
           const payload = h.payload || {};
-          if (payload.id && !byId.has(payload.id)) byId.set(payload.id, payload);
+          const id = payload.id || payload.recipeId;
+          if (!id) continue;
+          denseIds.push(id);
+          if (!byId.has(id)) byId.set(id, payload);
         }
-        candidates = [...byId.values()];
+        if (denseIds.length) rankings.push(denseIds);
       }
     } catch (err) {
       logger.warn('dense_retrieve_skip', { err: String(err.message || err) });
     }
   }
+
+  const fused = reciprocalRankFusion(rankings);
+  let candidates = fused.map((row) => byId.get(row.id)).filter(Boolean);
+  if (!candidates.length) candidates = [...byId.values()];
 
   const mergedPrefs = {
     ...prefs,

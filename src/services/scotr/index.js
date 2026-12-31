@@ -2,6 +2,8 @@ import { config } from '../../lib/config.js';
 import { createTtlCache } from './cache.js';
 import { loadMockCatalog } from './mockCatalog.js';
 import { krogerFindStores, krogerSearchProducts } from './kroger.js';
+import { openPricesLookup } from './openPrices.js';
+import { logger } from '../../lib/logger.js';
 
 const cache = createTtlCache({ ttlMs: config.scotrCacheTtlMs });
 
@@ -61,13 +63,18 @@ async function mockFindNearbyStores({ zip, lat, lng, radiusMiles, limit } = {}) 
 }
 
 async function liveFindNearbyStores({ zip, lat, lng, radiusMiles, limit } = {}) {
-  return krogerFindStores({
-    zip: zip || (lat == null && lng == null ? config.scotrDefaultZip : zip),
-    lat,
-    lng,
-    ...(radiusMiles != null ? { radiusMiles } : {}),
-    ...(limit != null ? { limit } : {}),
-  });
+  try {
+    return await krogerFindStores({
+      zip: zip || (lat == null && lng == null ? config.scotrDefaultZip : zip),
+      lat,
+      lng,
+      ...(radiusMiles != null ? { radiusMiles } : {}),
+      ...(limit != null ? { limit } : {}),
+    });
+  } catch (err) {
+    logger.warn('scotr_live_stores_fallback', { err: String(err.message || err) });
+    return mockFindNearbyStores({ zip, lat, lng, radiusMiles, limit });
+  }
 }
 
 /**
@@ -128,9 +135,24 @@ async function liveGetPrices(storeId, ingredients) {
   for (const ing of ingredients) {
     const term = ingredientTerm(ing);
     const key = normalizeIngredientKey(ing);
-    const products = await krogerSearchProducts({ locationId: storeId, term, limit: 1 });
+    let products = [];
+    try {
+      products = await krogerSearchProducts({ locationId: storeId, term, limit: 1 });
+    } catch (err) {
+      logger.warn('kroger_product_miss', { term, err: String(err.message || err) });
+    }
     const top = products[0];
     if (!top || top.price == null) {
+      const enriched = await openPricesLookup(ing, { zip: config.scotrDefaultZip });
+      if (enriched?.price != null) {
+        results.push(enriched);
+        continue;
+      }
+      const mock = await mockGetPrices(storeId, [ing]);
+      if (mock[0] && mock[0].price != null) {
+        results.push({ ...mock[0], source: 'mock-fallback', confidence: 0.35 });
+        continue;
+      }
       results.push({
         ingredient: key || term,
         matchedName: top?.description ?? null,

@@ -11,6 +11,7 @@ Server owns conversation state. Clients send **one message at a time** to a sess
 | GET | `/api/chat/sessions/:id` | Full session (messages, summary, pinned facts) |
 | PATCH | `/api/chat/sessions/:id/context` | Update working memory (budget, plan, store) |
 | POST | `/api/chat/sessions/:id/messages` | User turn → packed context → reply |
+| POST | `/api/chat/sessions/:id/messages/stream` | Same turn as SSE (`meta`, `token`, `done`) |
 | DELETE | `/api/chat/sessions/:id` | Drop session |
 | POST | `/api/chat` | Legacy one-shot (creates ephemeral session) |
 

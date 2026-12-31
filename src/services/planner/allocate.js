@@ -5,6 +5,10 @@ import { getPrices } from '../scotr/index.js';
 import { routedChat } from '../openrouter/modelRouter.js';
 import { loadPrefs, savePrefs } from '../prefs/store.js';
 import { noveltyPenalty, scoreRecipe, recordPlan } from '../prefs/learn.js';
+import { findNearbyStores } from '../scotr/index.js';
+import { nutritionForPlan } from '../nutrition/fdc.js';
+import { inc } from '../../lib/metrics.js';
+import { planSchema } from '../../lib/validation.js';
 
 /**
  * Budget allocation math (see docs/MATH.md):
@@ -133,22 +137,74 @@ function parsePlanJson(content) {
  *   userId?: string,
  * }} input
  */
+function validatePlanOutput(plan, { slots, budget, allergies }) {
+  const days = plan?.days || [];
+  const filled = [];
+  for (const day of days) {
+    for (const m of day.meals || []) filled.push(m);
+  }
+  if (filled.length < slots.length) return { ok: false, reason: 'incomplete_slots' };
+  const spend = Number(plan?.totals?.estimatedSpend);
+  if (Number.isFinite(spend) && spend > budget * 1.05) return { ok: false, reason: 'over_budget' };
+  for (const m of filled) {
+    if (intersectsAllergy(m, allergies)) return { ok: false, reason: 'allergy' };
+  }
+  return { ok: true };
+}
+
+function recomputeTotals(plan, budget) {
+  let spend = 0;
+  for (const day of plan.days || []) {
+    for (const m of day.meals || []) {
+      spend += Number(m.estCost || 0);
+    }
+  }
+  if ((!spend || spend <= 0) && Array.isArray(plan.groceryList)) {
+    spend = plan.groceryList.reduce((n, g) => n + (Number(g.estPrice ?? g.price) || 0), 0);
+  }
+  const estimatedSpend = Math.round(spend * 100) / 100;
+  plan.totals = {
+    estimatedSpend,
+    budget,
+    slack: Math.round((budget - estimatedSpend) * 100) / 100,
+    kappa: budget ? Math.round((estimatedSpend / budget) * 1000) / 1000 : null,
+  };
+  return plan;
+}
+
 export async function allocatePlan(input) {
+  const parsed = planSchema.safeParse({
+    ...input,
+    budget: Number(input?.budget),
+    days: Number(input?.days),
+  });
+  if (!parsed.success) {
+    const err = new Error(parsed.error.issues.map((i) => i.message).join('; ') || 'invalid plan request');
+    err.status = 400;
+    throw err;
+  }
   const {
     budget,
     days,
     meals,
     allergies = [],
     likes = [],
-    storeId,
     zip,
     notes = '',
     userId = 'default',
-  } = input;
+  } = parsed.data;
+  let { storeId } = parsed.data;
+
+  if (!storeId) {
+    const nearby = await findNearbyStores({ zip });
+    storeId = nearby[0]?.id;
+  }
+  if (!storeId) throw Object.assign(new Error('storeId required'), { status: 400 });
 
   const slots = buildSlots(days, meals);
   const slotCount = slots.length;
   if (slotCount === 0) throw Object.assign(new Error('no meal slots'), { status: 400 });
+  inc('planner.requests');
 
   const perMealBudget = budget / slotCount;
   const prefs = await loadPrefs(userId);
@@ -282,6 +338,23 @@ export async function allocatePlan(input) {
       used.add(pick.id);
       const cost = Number(pick.estimatedCost || 0);
       spend += cost;
+      if (spend > budget * 1.02 && pool.length > 1) {
+        const cheaper = [...pool].sort((a, b) => (a.estimatedCost || 0) - (b.estimatedCost || 0))[0];
+        if (cheaper && cheaper.id !== pick.id) {
+          spend -= cost;
+          spend += Number(cheaper.estimatedCost || 0);
+          used.add(cheaper.id);
+          if (!byDay.has(slot.day)) byDay.set(slot.day, []);
+          byDay.get(slot.day).push({
+            meal: slot.meal,
+            recipeId: cheaper.id,
+            title: cheaper.title,
+            ingredients: cheaper.ingredients,
+            estCost: cheaper.estimatedCost,
+          });
+          continue;
+        }
+      }
       if (!byDay.has(slot.day)) byDay.set(slot.day, []);
       byDay.get(slot.day).push({
         meal: slot.meal,
@@ -345,6 +418,13 @@ export async function allocatePlan(input) {
   if (!plan || !(plan.days || []).length) {
     plan = greedyPlan();
   }
+  plan = recomputeTotals(plan, budget);
+  const checked = validatePlanOutput(plan, { slots, budget, allergies: mergedAllergies });
+  if (!checked.ok) {
+    logger.warn('plan_rejected', { reason: checked.reason });
+    plan = recomputeTotals(greedyPlan(), budget);
+    inc('planner.fallback');
+  }
 
   // Persist recent recipe ids for novelty on next plan
   const usedIds = [];
@@ -363,15 +443,26 @@ export async function allocatePlan(input) {
     likes: mergedLikes,
   });
 
+  let nutrition = null;
+  if (config.planNutrition) {
+    try {
+      nutrition = await nutritionForPlan(plan);
+    } catch (err) {
+      logger.warn('plan_nutrition_failed', { err: String(err?.message || err) });
+    }
+  }
+
   return {
     allocation,
     plan,
+    nutrition,
     meta: {
       candidateCount: pricedCandidates.length,
       priceRows: prices.length,
       model: chat.model,
       tier: chat.tier,
       complexity: chat.complexity,
+      storeId,
     },
   };
 }

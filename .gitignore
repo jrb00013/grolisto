@@ -9,6 +9,7 @@ coverage/
 .qdrant_data/
 data/prefs/user-*.json
 !data/prefs/.gitkeep
+data/prefs\r/
 .python-venv/
 sidecars/.venv/
 sidecars/.poetry/

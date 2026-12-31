@@ -1,25 +1,23 @@
 import { Router } from 'express';
 import { findNearbyStores, compareStores } from '../services/scotr/index.js';
+import { validateBody, validateQuery } from '../middleware/validate.js';
+import { storesCompareSchema, storesQuerySchema } from '../lib/validation.js';
 
 const router = Router();
 
-router.get('/', async (req, res, next) => {
+router.get('/', validateQuery(storesQuerySchema), async (req, res, next) => {
   try {
-    const { zip, lat, lng } = req.query;
-    const stores = await findNearbyStores({
-      zip: zip || undefined,
-      lat: lat != null && lat !== '' ? Number(lat) : undefined,
-      lng: lng != null && lng !== '' ? Number(lng) : undefined,
-    });
+    const { zip, lat, lng, radiusMiles, limit } = req.validatedQuery;
+    const stores = await findNearbyStores({ zip, lat, lng, radiusMiles, limit });
     res.json({ stores });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/compare', async (req, res, next) => {
+router.post('/compare', validateBody(storesCompareSchema), async (req, res, next) => {
   try {
-    const { storeIds, zip, lat, lng, ingredients = [] } = req.body || {};
+    const { storeIds, zip, lat, lng, ingredients = [] } = req.body;
     let ids = storeIds;
     if (!ids?.length) {
       const nearby = await findNearbyStores({ zip, lat, lng });

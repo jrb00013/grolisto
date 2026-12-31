@@ -8,9 +8,8 @@ Neighboring stores + ingredient prices for Grolisto. No prices in source — see
 |---|---|---|
 | Mock | `SCOTR_USE_MOCK=true` | `data/seed/stores.json`, `data/seed/prices.json` |
 | Kroger | live creds set | Locations + Products (client credentials) |
+| Open Prices | `OPEN_PRICES_ENABLED=true` | crowd prices when Kroger misses a SKU |
 | Fallback | live errors | degrade to mock seed |
-
-Optional later: Open Prices (crowdsourced), BLS averages for benchmarks only.
 
 ## Env
 
@@ -21,6 +20,8 @@ SCOTR_DEFAULT_ZIP=
 KROGER_CLIENT_ID=
 KROGER_CLIENT_SECRET=
 KROGER_API_BASE=
+OPEN_PRICES_ENABLED=
+OPEN_PRICES_BASE=
 ```
 
 ## API surface

@@ -1,6 +1,8 @@
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
-import { routedChat } from '../openrouter/modelRouter.js';
+import { inc } from '../../lib/metrics.js';
+import { assertSessionAccess } from '../../lib/ownership.js';
+import { routedChat, routedChatStream } from '../openrouter/modelRouter.js';
 import { loadPrefs, savePrefs } from '../prefs/store.js';
 import { recordFeedback } from '../prefs/learn.js';
 import { retrieveRecipes } from '../rag/retrieve.js';
@@ -40,15 +42,12 @@ async function syncPrefsFromPinned(userId, session, prefs) {
   return savePrefs(userId, next);
 }
 
-/**
- * Server-owned turn: append user message → pack context → model → memory → persist.
- */
-export async function handleUserTurn({
+async function prepareTurn({
   sessionId,
   userId = 'default',
   content,
   workingMemoryPatch = null,
-  feedback = null,
+  req = null,
 }) {
   if (!config.openRouterApiKey) {
     const err = new Error('OPENROUTER_API_KEY not configured');
@@ -62,14 +61,9 @@ export async function handleUserTurn({
     err.status = 404;
     throw err;
   }
-  if (session.userId && userId && session.userId !== userId && session.userId !== 'default') {
-    // allow default→user binding on first authed turn
-    if (session.userId === 'default') session.userId = userId;
-    else {
-      const err = new Error('session belongs to another user');
-      err.status = 403;
-      throw err;
-    }
+  assertSessionAccess(session, req || {}, userId);
+  if (session.userId === 'default' && userId && userId !== 'default') {
+    session.userId = userId;
   }
 
   const text = assertMessage(content);
@@ -110,21 +104,11 @@ export async function handleUserTurn({
 
   const layers = buildContextLayers({ session, prefs, ragSnippets, weekCard });
   const packed = packMessages(layers);
+  return { session, text, intent, prefs, packed };
+}
 
-  const routed = await routedChat({
-    task: {
-      days: session.workingMemory?.days || 1,
-      mealSlots: session.workingMemory?.meals || ['dinner'],
-      allergyCount: layers.profile.allergies.length,
-      likedCount: layers.profile.likes.length,
-      chatTurns: session.messages.length,
-      force: intent === 'plan_edit' || intent === 'swap' ? 'standard' : null,
-    },
-    messages: packed.messages,
-    temperature: 0.4,
-  });
-
-  const { visible, memory } = splitAssistantPayload(routed.content);
+async function finalizeTurn({ session, userId, intent, prefs, packed, routed, content, feedback }) {
+  const { visible, memory } = splitAssistantPayload(content);
   applyMemoryToSession(session, memory);
   appendMessage(session, {
     role: 'assistant',
@@ -154,6 +138,7 @@ export async function handleUserTurn({
   }
 
   await saveSession(session);
+  inc('chat.turns');
 
   return {
     sessionId: session.id,
@@ -168,20 +153,120 @@ export async function handleUserTurn({
   };
 }
 
+function routeTask(session, layersIntent, layers) {
+  return {
+    days: session.workingMemory?.days || 1,
+    mealSlots: session.workingMemory?.meals || ['dinner'],
+    allergyCount: layers.profile.allergies.length,
+    likedCount: layers.profile.likes.length,
+    chatTurns: session.messages.length,
+    force: layersIntent === 'plan_edit' || layersIntent === 'swap' ? 'standard' : null,
+  };
+}
+
+/**
+ * Server-owned turn: append user message → pack context → model → memory → persist.
+ */
+export async function handleUserTurn({
+  sessionId,
+  userId = 'default',
+  content,
+  workingMemoryPatch = null,
+  feedback = null,
+  req = null,
+}) {
+  const prepared = await prepareTurn({ sessionId, userId, content, workingMemoryPatch, req });
+  const routed = await routedChat({
+    task: routeTask(prepared.session, prepared.intent, {
+      profile: {
+        allergies: [
+          ...(prepared.prefs.allergies || []),
+          ...(prepared.session.pinnedFacts?.allergies || []),
+        ],
+        likes: [...(prepared.prefs.likes || []), ...(prepared.session.workingMemory?.likes || [])],
+      },
+    }),
+    messages: prepared.packed.messages,
+    temperature: 0.4,
+  });
+  return finalizeTurn({
+    session: prepared.session,
+    userId,
+    intent: prepared.intent,
+    prefs: prepared.prefs,
+    packed: prepared.packed,
+    routed,
+    content: routed.content,
+    feedback,
+  });
+}
+
+export async function handleUserTurnStream(opts, emit) {
+  const prepared = await prepareTurn(opts);
+  const task = routeTask(prepared.session, prepared.intent, {
+    profile: {
+      allergies: [
+        ...(prepared.prefs.allergies || []),
+        ...(prepared.session.pinnedFacts?.allergies || []),
+      ],
+      likes: [...(prepared.prefs.likes || []), ...(prepared.session.workingMemory?.likes || [])],
+    },
+  });
+
+  await emit('meta', {
+    sessionId: prepared.session.id,
+    intent: prepared.intent,
+    pack: prepared.packed.usage,
+  });
+
+  let routed;
+  try {
+    routed = await routedChatStream({
+      task,
+      messages: prepared.packed.messages,
+      temperature: 0.4,
+    });
+    for (const chunk of routed.chunks || []) {
+      await emit('token', { t: chunk });
+    }
+  } catch (err) {
+    logger.warn('chat_stream_fallback', { err: String(err.message || err) });
+    routed = await routedChat({
+      task,
+      messages: prepared.packed.messages,
+      temperature: 0.4,
+    });
+    if (routed.content) await emit('token', { t: routed.content });
+  }
+
+  const result = await finalizeTurn({
+    session: prepared.session,
+    userId: opts.userId,
+    intent: prepared.intent,
+    prefs: prepared.prefs,
+    packed: prepared.packed,
+    routed,
+    content: routed.content,
+    feedback: opts.feedback,
+  });
+  await emit('done', result);
+  return result;
+}
+
 export async function openSession({ userId, workingMemory, title } = {}) {
   return createSession({ userId, workingMemory, title });
 }
 
-export async function patchSessionContext(sessionId, { userId, workingMemory }) {
+export async function patchSessionContext(sessionId, { userId, workingMemory, req } = {}) {
   const session = await loadSession(sessionId);
   if (!session) {
     const err = new Error('session not found');
     err.status = 404;
     throw err;
   }
+  assertSessionAccess(session, req || {}, userId);
   if (userId) session.userId = userId;
   if (workingMemory) mergeWorkingMemory(session, workingMemory);
-  // Auto-title from first useful signal
   if (!session.title || session.title === 'Kitchen chat') {
     const bits = [
       workingMemory?.zip,

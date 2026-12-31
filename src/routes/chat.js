@@ -1,24 +1,33 @@
 import { Router } from 'express';
 import {
   handleUserTurn,
+  handleUserTurnStream,
   openSession,
   patchSessionContext,
 } from '../services/chat/orchestrate.js';
 import { loadSession, listSessions, deleteSession } from '../services/chat/sessions.js';
 import { optionalAuth } from '../middleware/auth.js';
+import { validateBody, validateParam } from '../middleware/validate.js';
+import {
+  chatMessageSchema,
+  safeIdParam,
+  sessionCreateSchema,
+  sessionPatchSchema,
+} from '../lib/validation.js';
+import { assertSessionAccess, resolveUserId } from '../lib/ownership.js';
 
 const router = Router();
 
-function userIdFrom(req, body = {}) {
-  return req.userId || body.userId || 'default';
+function sseWrite(res, event, data) {
+  res.write(`event: ${event}\n`);
+  res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
-/** Create a chat session (server owns history). */
-router.post('/sessions', optionalAuth, async (req, res, next) => {
+router.post('/sessions', optionalAuth, validateBody(sessionCreateSchema), async (req, res, next) => {
   try {
     const body = req.body || {};
     const session = await openSession({
-      userId: userIdFrom(req, body),
+      userId: resolveUserId(req, body.userId),
       title: body.title,
       workingMemory: body.workingMemory || body.context || undefined,
     });
@@ -38,7 +47,7 @@ router.post('/sessions', optionalAuth, async (req, res, next) => {
 
 router.get('/sessions', optionalAuth, async (req, res, next) => {
   try {
-    const sessions = await listSessions(userIdFrom(req, req.query), {
+    const sessions = await listSessions(resolveUserId(req, req.query.userId), {
       limit: Number(req.query.limit) || 20,
     });
     res.json({ sessions });
@@ -47,96 +56,158 @@ router.get('/sessions', optionalAuth, async (req, res, next) => {
   }
 });
 
-router.get('/sessions/:id', optionalAuth, async (req, res, next) => {
-  try {
-    const session = await loadSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: 'session not found' });
-      return;
+router.get(
+  '/sessions/:id',
+  optionalAuth,
+  validateParam(safeIdParam, 'id'),
+  async (req, res, next) => {
+    try {
+      const session = await loadSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'session not found' });
+        return;
+      }
+      assertSessionAccess(session, req, req.query.userId);
+      res.json({
+        session: {
+          id: session.id,
+          userId: session.userId,
+          title: session.title,
+          messages: session.messages,
+          workingMemory: session.workingMemory,
+          pinnedFacts: session.pinnedFacts,
+          rollingSummary: session.rollingSummary,
+          meta: session.meta,
+          updatedAt: session.updatedAt,
+        },
+      });
+    } catch (err) {
+      next(err);
     }
-    res.json({
-      session: {
-        id: session.id,
-        userId: session.userId,
-        title: session.title,
-        messages: session.messages,
-        workingMemory: session.workingMemory,
-        pinnedFacts: session.pinnedFacts,
-        rollingSummary: session.rollingSummary,
-        meta: session.meta,
-        updatedAt: session.updatedAt,
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
+  },
+);
 
-/** Patch working memory (plan, budget, store) without a chat turn. */
-router.patch('/sessions/:id/context', optionalAuth, async (req, res, next) => {
-  try {
-    const body = req.body || {};
-    const session = await patchSessionContext(req.params.id, {
-      userId: userIdFrom(req, body),
-      workingMemory: body.workingMemory || body.context || body,
-    });
-    res.json({
-      session: {
-        id: session.id,
-        workingMemory: session.workingMemory,
-        title: session.title,
-        updatedAt: session.updatedAt,
-      },
-    });
-  } catch (err) {
-    next(err);
-  }
-});
-
-/** Append a user message; server packs context + returns assistant reply. */
-router.post('/sessions/:id/messages', optionalAuth, async (req, res, next) => {
-  try {
-    const body = req.body || {};
-    const result = await handleUserTurn({
-      sessionId: req.params.id,
-      userId: userIdFrom(req, body),
-      content: body.content ?? body.message,
-      workingMemoryPatch: body.workingMemory || body.context || null,
-      feedback: body.feedback || null,
-    });
-    res.json(result);
-  } catch (err) {
-    next(err);
-  }
-});
-
-router.delete('/sessions/:id', optionalAuth, async (req, res, next) => {
-  try {
-    const ok = await deleteSession(req.params.id);
-    if (!ok) {
-      res.status(404).json({ error: 'session not found' });
-      return;
+router.patch(
+  '/sessions/:id/context',
+  optionalAuth,
+  validateParam(safeIdParam, 'id'),
+  validateBody(sessionPatchSchema),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const session = await patchSessionContext(req.params.id, {
+        userId: resolveUserId(req, body.userId),
+        workingMemory: body.workingMemory || body.context || body,
+        req,
+      });
+      res.json({
+        session: {
+          id: session.id,
+          workingMemory: session.workingMemory,
+          title: session.title,
+          updatedAt: session.updatedAt,
+        },
+      });
+    } catch (err) {
+      next(err);
     }
-    res.status(204).end();
-  } catch (err) {
-    next(err);
-  }
-});
+  },
+);
 
-/**
- * Backward-compatible one-shot: creates an ephemeral session, posts one message.
- * Prefer /sessions + /messages for real clients.
- */
-router.post('/', optionalAuth, async (req, res, next) => {
+router.post(
+  '/sessions/:id/messages',
+  optionalAuth,
+  validateParam(safeIdParam, 'id'),
+  validateBody(chatMessageSchema),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const result = await handleUserTurn({
+        sessionId: req.params.id,
+        userId: resolveUserId(req, body.userId),
+        content: body.content ?? body.message,
+        workingMemoryPatch: body.workingMemory || body.context || null,
+        feedback: body.feedback || null,
+        req,
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post(
+  '/sessions/:id/messages/stream',
+  optionalAuth,
+  validateParam(safeIdParam, 'id'),
+  validateBody(chatMessageSchema),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      await handleUserTurnStream(
+        {
+          sessionId: req.params.id,
+          userId: resolveUserId(req, body.userId),
+          content: body.content ?? body.message,
+          workingMemoryPatch: body.workingMemory || body.context || null,
+          feedback: body.feedback || null,
+          req,
+        },
+        async (event, data) => {
+          sseWrite(res, event, data);
+        },
+      );
+      res.end();
+    } catch (err) {
+      if (res.headersSent) {
+        sseWrite(res, 'error', { error: err.message || 'stream failed' });
+        res.end();
+        return;
+      }
+      next(err);
+    }
+  },
+);
+
+router.delete(
+  '/sessions/:id',
+  optionalAuth,
+  validateParam(safeIdParam, 'id'),
+  async (req, res, next) => {
+    try {
+      const session = await loadSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: 'session not found' });
+        return;
+      }
+      assertSessionAccess(session, req, req.query.userId);
+      const ok = await deleteSession(req.params.id);
+      if (!ok) {
+        res.status(404).json({ error: 'session not found' });
+        return;
+      }
+      res.status(204).end();
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.post('/', optionalAuth, validateBody(sessionCreateSchema), async (req, res, next) => {
   try {
     const body = req.body || {};
-    const userId = userIdFrom(req, body);
+    const userId = resolveUserId(req, body.userId);
     const session = await openSession({
       userId,
       workingMemory: body.context || body.workingMemory,
     });
 
-    // Seed prior client messages (except last user) into session if provided
     const prior = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...prior].reverse().find((m) => m.role === 'user');
     const content =
@@ -150,7 +221,6 @@ router.post('/', optionalAuth, async (req, res, next) => {
       return;
     }
 
-    // Persist earlier turns so packer has history
     if (prior.length) {
       const { appendMessage, saveSession } = await import('../services/chat/sessions.js');
       for (const m of prior) {
@@ -168,11 +238,11 @@ router.post('/', optionalAuth, async (req, res, next) => {
       content,
       workingMemoryPatch: body.context || body.workingMemory || null,
       feedback: body.feedback || body.context?.feedback || null,
+      req,
     });
 
     res.json({
       ...result,
-      // legacy field
       reply: result.reply,
     });
   } catch (err) {

@@ -22,6 +22,8 @@ Open `PUBLIC_BASE_URL` (default from `.env`).
 | Scotr prices | `KROGER_*` or `SCOTR_USE_MOCK=true` + `data/seed/*` |
 | Qdrant | `QDRANT_URL`, `QDRANT_COLLECTION_*`, `EMBEDDING_MODEL`, `RERANK_MODEL` |
 | Learning | `PREFS_PATH`, `NOVELTY_DECAY`, `NOVELTY_FLOOR` |
+| Security / HTTP | `CORS_ORIGINS`, `RATE_LIMIT_*`, `HTTP_TIMEOUT_MS`, `HTTP_RETRIES` |
+| Nutrition / prices | `PLAN_NUTRITION`, `FDC_*`, `OPEN_PRICES_ENABLED` |
 
 See `.env.example` and [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 

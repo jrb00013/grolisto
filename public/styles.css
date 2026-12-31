@@ -23,6 +23,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   scroll-behavior: smooth;
 }
@@ -494,4 +498,40 @@ textarea:focus {
   color: var(--ink);
   background: var(--citrus);
   padding: 0.15rem 0.4rem;
+}
+
+.auth-chip {
+  margin: 0.25rem 0 0;
+  color: var(--mute);
+  font-size: 0.9rem;
+}
+
+.auth-drawer {
+  margin-top: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  background: rgba(22, 48, 40, 0.55);
+  max-width: 28rem;
+}
+
+.auth-modes,
+.auth-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  align-items: end;
+}
+
+.auth-modes {
+  margin-bottom: 0.75rem;
+}
+
+.auth-modes .active {
+  border-color: var(--citrus);
+  color: var(--citrus);
+}
+
+.week-picker {
+  max-width: 22rem;
+  margin-bottom: 1rem;
 }

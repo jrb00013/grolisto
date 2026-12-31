@@ -1,6 +1,6 @@
 import { config } from '../../lib/config.js';
 import { logger } from '../../lib/logger.js';
-import { openRouterChat } from './client.js';
+import { openRouterChat, openRouterChatStream } from './client.js';
 
 /**
  * OpenRouter tier router for Grolisto.
@@ -68,6 +68,40 @@ export async function routedChat({ task, messages, temperature, responseFormat }
         temperature,
         responseFormat,
       })),
+      tier: 'fallback',
+      complexity,
+      fallbackFrom: model,
+    };
+  }
+}
+
+export async function routedChatStream({ task, messages, temperature }) {
+  const complexity = scoreComplexity(task);
+  let { tier, model } = pickModel(complexity);
+  logger.info('model_route_stream', { complexity, tier, model });
+
+  async function collect(activeModel) {
+    let content = '';
+    const chunks = [];
+    for await (const delta of openRouterChatStream({ model: activeModel, messages, temperature })) {
+      content += delta;
+      chunks.push(delta);
+    }
+    return { content, chunks, model: activeModel };
+  }
+
+  try {
+    return { ...(await collect(model)), tier, complexity };
+  } catch (err) {
+    const fallback = config.routeFallbackModel;
+    if (!fallback || fallback === model) throw err;
+    logger.warn('model_route_stream_fallback', {
+      from: model,
+      to: fallback,
+      err: String(err.message || err),
+    });
+    return {
+      ...(await collect(fallback)),
       tier: 'fallback',
       complexity,
       fallbackFrom: model,
