@@ -10,7 +10,7 @@
     "seed": "node scripts/seed.js",
     "seed:household": "node scripts/seed.js --force",
     "index:recipes": "node scripts/index-recipes.js",
-    "test": "NODE_ENV=test node --test test/**/*.test.js",
+    "test": "NODE_ENV=test node --test test/*.test.js",
     "lint": "node scripts/lint.js",
     "smoke": "node scripts/smoke-plan.js",
     "seedContext": "node scripts/seed.js"
